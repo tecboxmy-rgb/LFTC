@@ -7,17 +7,7 @@ from models import engine, SessionLocal, User, Vehicle, Trip, Booking, Review
 
 models.Base.metadata.create_all(bind=engine)
 
-app = FastAPI(title="Поиск попутчика API + SQLite (Версия 1.01)")
-
-from fastapi.middleware.cors import CORSMiddleware
-
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-
+app = FastAPI(title="Поиск попутчика API + SQLite (Версия 1.03)")
 
 def get_db():
     db = SessionLocal()
@@ -37,7 +27,7 @@ def init_db():
             is_verified=True,
             rating=4.9,
             bonus_points=100,
-            badges="Топ-водитель,Пунктуальный"
+            badges="role:driver,Топ-водитель,Пунктуальный"
         )
         passenger = User(
             id=2,
@@ -47,7 +37,7 @@ def init_db():
             is_verified=True,
             rating=5.0,
             bonus_points=40,
-            badges="Пунктуальный пассажир"
+            badges="role:passenger,Пунктуальный пассажир"
         )
         car = Vehicle(
             id=1,
@@ -64,6 +54,15 @@ def init_db():
     db.close()
 
 init_db()
+
+class UserRegister(BaseModel):
+    full_name: str
+    email: str
+    phone: str
+    role: str  # "driver" или "passenger"
+
+class UserLogin(BaseModel):
+    phone: str
 
 class VehicleCreate(BaseModel):
     owner_id: int
@@ -95,26 +94,13 @@ class ReviewCreate(BaseModel):
     rating: int
     comment: str
 
-
-class UserRegister(BaseModel):
-    full_name: str
-    email: str
-    phone: str
-    role: str  # "driver" или "passenger"
-
-
-class UserLogin(BaseModel):
-    phone: str
-
-
 @app.post("/api/v1/auth/register", summary="Регистрация нового пользователя")
 def register_user(data: UserRegister, db: Session = Depends(get_db)):
     existing = db.query(User).filter(User.phone == data.phone).first()
     if existing:
         raise HTTPException(status_code=400, detail="Пользователь с таким телефоном уже существует")
-
+    
     role_tag = f"role:{data.role}"
-    default_badge = "Новичок"
     new_user = User(
         full_name=data.full_name,
         email=data.email,
@@ -122,7 +108,7 @@ def register_user(data: UserRegister, db: Session = Depends(get_db)):
         is_verified=True,
         rating=5.0,
         bonus_points=20,
-        badges=f"{role_tag},{default_badge}"
+        badges=f"{role_tag},Новичок"
     )
     db.add(new_user)
     db.commit()
@@ -134,18 +120,13 @@ def register_user(data: UserRegister, db: Session = Depends(get_db)):
         "role": data.role
     }
 
-
 @app.post("/api/v1/auth/login", summary="Авторизация по номеру телефона")
 def login_user(data: UserLogin, db: Session = Depends(get_db)):
     user = db.query(User).filter(User.phone == data.phone).first()
     if not user:
         raise HTTPException(status_code=404, detail="Пользователь не найден. Зарегистрируйтесь.")
-
-    # Определяем роль из тега или по наличию авто (для старых тестовых аккаунтов)
-    role = "passenger"
-    if "role:driver" in user.badges or user.id == 1:
-        role = "driver"
-
+    
+    role = "driver" if ("role:driver" in (user.badges or "") or user.id == 1) else "passenger"
     return {
         "status": "success",
         "user_id": user.id,
@@ -153,16 +134,13 @@ def login_user(data: UserLogin, db: Session = Depends(get_db)):
         "role": role
     }
 
-
 @app.get("/api/v1/users/{user_id}", summary="Получить профиль пользователя из БД")
 def get_user(user_id: int, db: Session = Depends(get_db)):
     user = db.query(User).filter(User.id == user_id).first()
     if not user:
         raise HTTPException(status_code=404, detail="Пользователь не найден")
-
     vehicles = db.query(Vehicle).filter(Vehicle.owner_id == user_id).all()
-    badges_list = badges_list = [b for b in user.badges.split(",") if b and not b.startswith("role:")]
-
+    badges_list = [b for b in (user.badges or "").split(",") if b and not b.startswith("role:")]
     return {
         "id": user.id,
         "full_name": user.full_name,
@@ -188,7 +166,6 @@ def add_vehicle(vehicle: VehicleCreate, db: Session = Depends(get_db)):
     existing = db.query(Vehicle).filter(Vehicle.plate_number == vehicle.plate_number).first()
     if existing:
         raise HTTPException(status_code=400, detail="Автомобиль с таким номером уже зарегистрирован")
-
     new_v = Vehicle(**vehicle.dict(), is_verified=True)
     db.add(new_v)
     db.commit()
@@ -199,7 +176,6 @@ def add_vehicle(vehicle: VehicleCreate, db: Session = Depends(get_db)):
 def create_trip(trip: TripCreate, db: Session = Depends(get_db)):
     if trip.total_seats <= 0 or trip.price < 0:
         raise HTTPException(status_code=400, detail="Некорректное число мест или цена")
-
     new_trip = Trip(
         driver_id=trip.driver_id,
         vehicle_id=trip.vehicle_id,
@@ -226,14 +202,12 @@ def search_trips(
     db: Session = Depends(get_db)
 ):
     query = db.query(Trip).filter(Trip.status == "active", Trip.free_seats > 0)
-
     if departure_point:
         query = query.filter(Trip.departure_point.ilike(f"%{departure_point.strip()}%"))
     if destination_point:
         query = query.filter(Trip.destination_point.ilike(f"%{destination_point.strip()}%"))
     if max_price is not None:
         query = query.filter(Trip.price <= max_price)
-
     trips = query.all()
     results = []
     for t in trips:
@@ -275,7 +249,6 @@ def create_booking(booking: BookingCreate, db: Session = Depends(get_db)):
         raise HTTPException(status_code=404, detail="Активная поездка не найдена")
     if trip.free_seats < booking.seats_count:
         raise HTTPException(status_code=400, detail="Недостаточно свободных мест")
-
     new_booking = Booking(
         trip_id=booking.trip_id,
         passenger_id=booking.passenger_id,
@@ -313,7 +286,6 @@ def handle_booking(booking_id: int, action: str = Query(...), db: Session = Depe
         raise HTTPException(status_code=404, detail="Заявка не найдена")
     if booking.status != "pending":
         raise HTTPException(status_code=400, detail="Заявка уже обработана")
-
     trip = db.query(Trip).filter(Trip.id == booking.trip_id).first()
     if action == "approve":
         if not trip or trip.free_seats < booking.seats_count:
@@ -328,7 +300,6 @@ def handle_booking(booking_id: int, action: str = Query(...), db: Session = Depe
         booking.status = "rejected"
         db.commit()
         return {"status": "success", "message": "Заявка отклонена"}
-
     raise HTTPException(status_code=400, detail="Неверное действие")
 
 @app.post("/api/v1/trips/{trip_id}/complete", summary="Завершить поездку и записать баллы в БД")
@@ -336,35 +307,66 @@ def complete_trip(trip_id: int, db: Session = Depends(get_db)):
     trip = db.query(Trip).filter(Trip.id == trip_id, Trip.status == "active").first()
     if not trip:
         raise HTTPException(status_code=400, detail="Активная поездка не найдена")
-
     trip.status = "completed"
-
     driver = db.query(User).filter(User.id == trip.driver_id).first()
     if driver:
         driver.bonus_points += 20
-        badges = [b for b in driver.badges.split(",") if b]
+        badges = [b for b in (driver.badges or "").split(",") if b]
         if "Эко-герой" not in badges:
             badges.append("Эко-герой")
             driver.badges = ",".join(badges)
-
     confirmed_bookings = db.query(Booking).filter(
         Booking.trip_id == trip_id,
         Booking.status == "confirmed"
     ).all()
-
     for b in confirmed_bookings:
         passenger = db.query(User).filter(User.id == b.passenger_id).first()
         if passenger:
             passenger.bonus_points += 10
-
     db.commit()
     return {"status": "success", "message": "Поездка завершена, баллы сохранены в БД!"}
+
+@app.get("/api/v1/users/{user_id}/completed-trips", summary="Завершённые поездки пользователя для оценки")
+def get_completed_trips_for_review(user_id: int, db: Session = Depends(get_db)):
+    items = []
+    
+    # Поездки, где пользователь был ВОДИТЕЛЕМ (оцениваем подтверждённых пассажиров)
+    driver_trips = db.query(Trip).filter(Trip.driver_id == user_id, Trip.status == "completed").all()
+    for t in driver_trips:
+        bookings = db.query(Booking).filter(Booking.trip_id == t.id, Booking.status == "confirmed").all()
+        for b in bookings:
+            passenger = db.query(User).filter(User.id == b.passenger_id).first()
+            if passenger:
+                items.append({
+                    "trip_id": t.id,
+                    "target_id": passenger.id,
+                    "target_name": passenger.full_name,
+                    "route": f"{t.departure_point} → {t.destination_point}",
+                    "departure_time": t.departure_time
+                })
+
+    # Поездки, где пользователь был ПАССАЖИРОМ (оцениваем водителя)
+    my_bookings = db.query(Booking).filter(Booking.passenger_id == user_id, Booking.status == "confirmed").all()
+    for b in my_bookings:
+        t = db.query(Trip).filter(Trip.id == b.trip_id, Trip.status == "completed").first()
+        if t:
+            driver = db.query(User).filter(User.id == t.driver_id).first()
+            if driver:
+                items.append({
+                    "trip_id": t.id,
+                    "target_id": driver.id,
+                    "target_name": driver.full_name,
+                    "route": f"{t.departure_point} → {t.destination_point}",
+                    "departure_time": t.departure_time
+                })
+
+    items.sort(key=lambda x: x["trip_id"], reverse=True)
+    return items
 
 @app.post("/api/v1/reviews/create", summary="Сохранить отзыв в БД")
 def create_review(review: ReviewCreate, db: Session = Depends(get_db)):
     if not (1 <= review.rating <= 5):
         raise HTTPException(status_code=400, detail="Оценка должна быть от 1 до 5")
-
     new_rev = Review(**review.dict())
     db.add(new_rev)
     db.commit()
