@@ -95,6 +95,65 @@ class ReviewCreate(BaseModel):
     rating: int
     comment: str
 
+
+class UserRegister(BaseModel):
+    full_name: str
+    email: str
+    phone: str
+    role: str  # "driver" или "passenger"
+
+
+class UserLogin(BaseModel):
+    phone: str
+
+
+@app.post("/api/v1/auth/register", summary="Регистрация нового пользователя")
+def register_user(data: UserRegister, db: Session = Depends(get_db)):
+    existing = db.query(User).filter(User.phone == data.phone).first()
+    if existing:
+        raise HTTPException(status_code=400, detail="Пользователь с таким телефоном уже существует")
+
+    role_tag = f"role:{data.role}"
+    default_badge = "Новичок"
+    new_user = User(
+        full_name=data.full_name,
+        email=data.email,
+        phone=data.phone,
+        is_verified=True,
+        rating=5.0,
+        bonus_points=20,
+        badges=f"{role_tag},{default_badge}"
+    )
+    db.add(new_user)
+    db.commit()
+    db.refresh(new_user)
+    return {
+        "status": "success",
+        "user_id": new_user.id,
+        "full_name": new_user.full_name,
+        "role": data.role
+    }
+
+
+@app.post("/api/v1/auth/login", summary="Авторизация по номеру телефона")
+def login_user(data: UserLogin, db: Session = Depends(get_db)):
+    user = db.query(User).filter(User.phone == data.phone).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="Пользователь не найден. Зарегистрируйтесь.")
+
+    # Определяем роль из тега или по наличию авто (для старых тестовых аккаунтов)
+    role = "passenger"
+    if "role:driver" in user.badges or user.id == 1:
+        role = "driver"
+
+    return {
+        "status": "success",
+        "user_id": user.id,
+        "full_name": user.full_name,
+        "role": role
+    }
+
+
 @app.get("/api/v1/users/{user_id}", summary="Получить профиль пользователя из БД")
 def get_user(user_id: int, db: Session = Depends(get_db)):
     user = db.query(User).filter(User.id == user_id).first()
@@ -102,7 +161,7 @@ def get_user(user_id: int, db: Session = Depends(get_db)):
         raise HTTPException(status_code=404, detail="Пользователь не найден")
 
     vehicles = db.query(Vehicle).filter(Vehicle.owner_id == user_id).all()
-    badges_list = [b for b in user.badges.split(",") if b]
+    badges_list = badges_list = [b for b in user.badges.split(",") if b and not b.startswith("role:")]
 
     return {
         "id": user.id,
