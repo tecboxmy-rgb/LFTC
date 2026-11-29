@@ -7,7 +7,7 @@ from models import engine, SessionLocal, User, Vehicle, Trip, Booking, Review
 
 models.Base.metadata.create_all(bind=engine)
 
-app = FastAPI(title="Поиск попутчика API + SQLite (Версия 1.03)")
+app = FastAPI(title="Поиск попутчика API + SQLite (Версия 1.04)")
 
 def get_db():
     db = SessionLocal()
@@ -59,7 +59,7 @@ class UserRegister(BaseModel):
     full_name: str
     email: str
     phone: str
-    role: str  # "driver" или "passenger"
+    role: str
 
 class UserLogin(BaseModel):
     phone: str
@@ -234,6 +234,7 @@ def get_all_trips(db: Session = Depends(get_db)):
     return [
         {
             "id": t.id,
+            "driver_id": t.driver_id,
             "departure_point": t.departure_point,
             "destination_point": t.destination_point,
             "free_seats": t.free_seats,
@@ -271,6 +272,7 @@ def get_bookings(db: Session = Depends(get_db)):
         results.append({
             "id": b.id,
             "trip_id": b.trip_id,
+            "trip_driver_id": trip.driver_id if trip else None,
             "route": route_str,
             "passenger_id": b.passenger_id,
             "passenger_name": passenger.full_name if passenger else "Пассажир",
@@ -329,8 +331,6 @@ def complete_trip(trip_id: int, db: Session = Depends(get_db)):
 @app.get("/api/v1/users/{user_id}/completed-trips", summary="Завершённые поездки пользователя для оценки")
 def get_completed_trips_for_review(user_id: int, db: Session = Depends(get_db)):
     items = []
-    
-    # Поездки, где пользователь был ВОДИТЕЛЕМ (оцениваем подтверждённых пассажиров)
     driver_trips = db.query(Trip).filter(Trip.driver_id == user_id, Trip.status == "completed").all()
     for t in driver_trips:
         bookings = db.query(Booking).filter(Booking.trip_id == t.id, Booking.status == "confirmed").all()
@@ -345,7 +345,6 @@ def get_completed_trips_for_review(user_id: int, db: Session = Depends(get_db)):
                     "departure_time": t.departure_time
                 })
 
-    # Поездки, где пользователь был ПАССАЖИРОМ (оцениваем водителя)
     my_bookings = db.query(Booking).filter(Booking.passenger_id == user_id, Booking.status == "confirmed").all()
     for b in my_bookings:
         t = db.query(Trip).filter(Trip.id == b.trip_id, Trip.status == "completed").first()
