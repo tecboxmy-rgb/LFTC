@@ -47,6 +47,8 @@ class Trip(Base):
     departure_point = Column(String, nullable=False)
     destination_point = Column(String, nullable=False)
     stops = Column(String, default="")
+    pickup_point = Column(String, default="")   # Точное место посадки
+    dropoff_point = Column(String, default="")  # Точное место высадки
     departure_time = Column(String, nullable=False)
     total_seats = Column(Integer, nullable=False)
     free_seats = Column(Integer, nullable=False)
@@ -61,7 +63,7 @@ class Booking(Base):
     trip_id = Column(Integer, ForeignKey("trips.id"), nullable=False)
     passenger_id = Column(Integer, ForeignKey("users.id"), nullable=False)
     seats_count = Column(Integer, default=1)
-    status = Column(String, default="pending")  # pending, confirmed, rejected
+    status = Column(String, default="pending")  # pending, confirmed, rejected, completed
     created_at = Column(DateTime, default=datetime.datetime.utcnow)
 
 class Review(Base):
