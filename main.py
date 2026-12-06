@@ -325,29 +325,50 @@ def create_booking(booking: BookingCreate, db: Session = Depends(get_db)):
     return {"status": "success", "booking_id": new_booking.id}
 
 
-@app.get("/api/v1/bookings", summary="Список заявок из БД")
-def get_bookings(db: Session = Depends(get_db)):
-    bookings = db.query(Booking).all()
+@app.get("/api/v1/users/{user_id}/completed-trips", summary="Список завершённых поездок для оценки")
+def get_completed_trips(user_id: int, db: Session = Depends(get_db)):
     results = []
-    for b in bookings:
+
+    # 1. Если пользователь был пассажиром и завершил свою бронь (или водитель завершил всю поездку)
+    passenger_bookings = db.query(Booking).filter(
+        Booking.passenger_id == user_id,
+        Booking.status == "completed"
+    ).all()
+    for b in passenger_bookings:
         trip = db.query(Trip).filter(Trip.id == b.trip_id).first()
-        passenger = db.query(User).filter(User.id == b.passenger_id).first()
-        route_str = f"{trip.departure_point} → {trip.destination_point}" if trip else "Маршрут"
-        results.append({
-            "id": b.id,
-            "trip_id": b.trip_id,
-            "driver_id": trip.driver_id if trip else None,
-            "route": route_str,
-            "pickup_point": (trip.pickup_point or "") if trip else "",
-            "dropoff_point": (trip.dropoff_point or "") if trip else "",
-            "departure_time": trip.departure_time if trip else "",
-            "trip_status": trip.status if trip else "active",
-            "passenger_id": b.passenger_id,
-            "passenger_name": passenger.full_name if passenger else "Пассажир",
-            "seats_count": b.seats_count,
-            "status": b.status
-        })
+        if trip:
+            driver = db.query(User).filter(User.id == trip.driver_id).first()
+            results.append({
+                "trip_id": trip.id,
+                "route": f"{trip.departure_point} → {trip.destination_point}",
+                "target_id": trip.driver_id,
+                "target_name": f"Водитель: {driver.full_name}" if driver else "Водитель"
+            })
+
+    # 2. Если пользователь был водителем и завершил поездку
+    driver_trips = db.query(Trip).filter(
+        Trip.driver_id == user_id,
+        Trip.status == "completed"
+    ).all()
+    for t in driver_trips:
+        bookings = db.query(Booking).filter(
+            Booking.trip_id == t.id,
+            Booking.status == "completed"
+        ).all()
+        seen = set()
+        for b in bookings:
+            if b.passenger_id not in seen:
+                seen.add(b.passenger_id)
+                passenger = db.query(User).filter(User.id == b.passenger_id).first()
+                results.append({
+                    "trip_id": t.id,
+                    "route": f"{t.departure_point} → {t.destination_point}",
+                    "target_id": b.passenger_id,
+                    "target_name": f"Пассажир: {passenger.full_name}" if passenger else "Пассажир"
+                })
+
     return results
+
 
 
 @app.patch("/api/v1/bookings/{booking_id}/status", summary="Одобрить или отклонить заявку в БД")
