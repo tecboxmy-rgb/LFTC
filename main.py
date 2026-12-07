@@ -324,6 +324,29 @@ def create_booking(booking: BookingCreate, db: Session = Depends(get_db)):
     db.refresh(new_booking)
     return {"status": "success", "booking_id": new_booking.id}
 
+@app.get("/api/v1/bookings", summary="Получить все бронирования")
+def get_all_bookings(db: Session = Depends(get_db)):
+    bookings = db.query(Booking).all()
+    results = []
+    for b in bookings:
+        trip = db.query(Trip).filter(Trip.id == b.trip_id).first()
+        passenger = db.query(User).filter(User.id == b.passenger_id).first()
+        results.append({
+            "id": b.id,
+            "trip_id": b.trip_id,
+            "driver_id": trip.driver_id if trip else None,
+            "passenger_id": b.passenger_id,
+            "passenger_name": passenger.full_name if passenger else "Пассажир",
+            "route": f"{trip.departure_point} → {trip.destination_point}" if trip else f"Поездка #{b.trip_id}",
+            "departure_time": trip.departure_time if trip else "",
+            "pickup_point": trip.pickup_point if trip else "",
+            "dropoff_point": trip.dropoff_point if trip else "",
+            "seats_count": b.seats_count,
+            "status": b.status,
+            "trip_status": trip.status if trip else "active"
+        })
+    return results
+
 
 @app.get("/api/v1/users/{user_id}/completed-trips", summary="Список завершённых поездок для оценки")
 def get_completed_trips(user_id: int, db: Session = Depends(get_db)):
