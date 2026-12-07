@@ -5,9 +5,14 @@ from typing import Optional
 from sqlalchemy.orm import Session
 from sqlalchemy import text
 import models
+import hashlib
 from models import engine, SessionLocal, User, Vehicle, Trip, Booking, Review
 
 models.Base.metadata.create_all(bind=engine)
+
+
+def hash_password(password: str) -> str:
+    return hashlib.sha256(password.strip().encode("utf-8")).hexdigest()
 
 
 def ensure_columns():
@@ -18,6 +23,14 @@ def ensure_columns():
                 conn.execute(text(f"ALTER TABLE trips ADD COLUMN {col} VARCHAR DEFAULT ''"))
             except Exception:
                 pass
+        try:
+            conn.execute(text("ALTER TABLE users ADD COLUMN password_hash VARCHAR DEFAULT ''"))
+        except Exception:
+            pass
+        # Устанавливаем пароль '1234' всем существующим пользователям, у которых он ещё не задан
+        default_hash = hash_password("1234")
+        conn.execute(text(f"UPDATE users SET password_hash = '{default_hash}' WHERE password_hash IS NULL OR password_hash = ''"))
+
 
 
 ensure_columns()
@@ -75,7 +88,11 @@ def init_db():
         )
         db.add_all([driver, passenger, car])
         db.commit()
+        default_hash = hash_password("1234")
+        db.execute(text("UPDATE users SET password_hash = :h"), {"h": default_hash})
+        db.commit()
     db.close()
+
 
 
 init_db()
@@ -121,15 +138,20 @@ class UserRegister(BaseModel):
     full_name: str
     email: str
     phone: str
+    password: str
     role: str  # "driver" или "passenger"
 
 
 class UserLogin(BaseModel):
     phone: str
+    password: str
 
 
 @app.post("/api/v1/auth/register", summary="Регистрация нового пользователя")
 def register_user(data: UserRegister, db: Session = Depends(get_db)):
+    if len(data.password.strip()) < 4:
+        raise HTTPException(status_code=400, detail="Пароль должен содержать минимум 4 символа")
+
     existing = db.query(User).filter(User.phone == data.phone).first()
     if existing:
         raise HTTPException(status_code=400, detail="Пользователь с таким телефоном уже существует")
@@ -148,6 +170,14 @@ def register_user(data: UserRegister, db: Session = Depends(get_db)):
     db.add(new_user)
     db.commit()
     db.refresh(new_user)
+
+    # Сохраняем хэш пароля в БД
+    db.execute(
+        text("UPDATE users SET password_hash = :h WHERE id = :uid"),
+        {"h": hash_password(data.password), "uid": new_user.id}
+    )
+    db.commit()
+
     return {
         "status": "success",
         "user_id": new_user.id,
@@ -156,11 +186,20 @@ def register_user(data: UserRegister, db: Session = Depends(get_db)):
     }
 
 
-@app.post("/api/v1/auth/login", summary="Авторизация по номеру телефона")
+@app.post("/api/v1/auth/login", summary="Авторизация по номеру телефона и паролю")
 def login_user(data: UserLogin, db: Session = Depends(get_db)):
     user = db.query(User).filter(User.phone == data.phone).first()
     if not user:
         raise HTTPException(status_code=404, detail="Пользователь не найден. Зарегистрируйтесь.")
+
+    # Проверяем пароль
+    stored_hash = db.execute(
+        text("SELECT password_hash FROM users WHERE id = :uid"),
+        {"uid": user.id}
+    ).scalar()
+
+    if not stored_hash or stored_hash != hash_password(data.password):
+        raise HTTPException(status_code=401, detail="Неверный пароль! Доступ запрещён.")
 
     role = "passenger"
     if "role:driver" in user.badges or user.id == 1:
