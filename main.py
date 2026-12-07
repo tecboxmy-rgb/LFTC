@@ -49,7 +49,7 @@ def init_db():
             email="alex@mrtk.by",
             phone="+375291112233",
             is_verified=True,
-            rating=4.9,
+            rating=5.0,
             bonus_points=100,
             badges="Топ-водитель,Пунктуальный"
         )
@@ -173,7 +173,6 @@ def login_user(data: UserLogin, db: Session = Depends(get_db)):
         "role": role
     }
 
-
 @app.get("/api/v1/users/{user_id}", summary="Получить профиль пользователя из БД")
 def get_user(user_id: int, db: Session = Depends(get_db)):
     user = db.query(User).filter(User.id == user_id).first()
@@ -182,6 +181,17 @@ def get_user(user_id: int, db: Session = Depends(get_db)):
 
     vehicles = db.query(Vehicle).filter(Vehicle.owner_id == user_id).all()
     badges_list = [b for b in user.badges.split(",") if b and not b.startswith("role:")]
+
+    # Загружаем отзывы о пользователе
+    user_reviews = db.query(Review).filter(Review.target_id == user_id).all()
+    reviews_data = []
+    for rev in user_reviews:
+        reviewer = db.query(User).filter(User.id == rev.reviewer_id).first()
+        reviews_data.append({
+            "reviewer_name": reviewer.full_name if reviewer else "Пользователь",
+            "rating": rev.rating,
+            "comment": rev.comment
+        })
 
     return {
         "id": user.id,
@@ -192,6 +202,7 @@ def get_user(user_id: int, db: Session = Depends(get_db)):
         "rating": user.rating,
         "bonus_points": user.bonus_points,
         "badges": badges_list,
+        "reviews": reviews_data,
         "vehicles": [
             {
                 "id": v.id,
@@ -501,9 +512,14 @@ def create_review(review: ReviewCreate, db: Session = Depends(get_db)):
 
     target_user = db.query(User).filter(User.id == review.target_id).first()
     if target_user:
+        # 1. Прибавляем 1, 2, 3, 4 или 5 бонусных баллов
+        target_user.bonus_points += review.rating
+
+        # 2. Считаем среднее арифметическое с учётом начального балла 5.00
         all_ratings = [r.rating for r in db.query(Review).filter(Review.target_id == review.target_id).all()]
-        if all_ratings:
-            target_user.rating = round(sum(all_ratings) / len(all_ratings), 2)
+        total_sum = 5.0 + sum(all_ratings)
+        total_count = 1 + len(all_ratings)
+        target_user.rating = round(total_sum / total_count, 2)
 
     db.commit()
-    return {"status": "success", "message": "Отзыв сохранён, рейтинг обновлён"}
+    return {"status": "success", "message": "Отзыв сохранён, баллы и рейтинг обновлены"}
